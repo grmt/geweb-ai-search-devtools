@@ -1,0 +1,40 @@
+{
+  "name": "geweb-ai-search-secret-helper",
+  "displayName": "Geweb AI Search Secret Helper",
+  "description": "Stores the WordPress admin password in VS Code Secret Storage and runs the plugin deploy flow.",
+  "version": "0.0.1",
+  "publisher": "local",
+  "repository": {
+    "type": "git",
+    "url": "https://example.invalid/geweb-ai-search-devtools"
+  },
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "main": "./extension.js",
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onCommand:gewebAiSearch.setWordPressPassword",
+    "onCommand:gewebAiSearch.clearWordPressPassword",
+    "onCommand:gewebAiSearch.deployPlugin"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "gewebAiSearch.setWordPressPassword",
+        "title": "Geweb AI Search: Set WordPress Password"
+      },
+      {
+        "command": "gewebAiSearch.clearWordPressPassword",
+        "title": "Geweb AI Search: Clear WordPress Password"
+      },
+      {
+        "command": "gewebAiSearch.deployPlugin",
+        "title": "Geweb AI Search: Deploy Plugin"
+      }
+    ]
+  }
+}

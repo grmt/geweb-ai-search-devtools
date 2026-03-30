@@ -1,0 +1,19 @@
+{
+  "name": "geweb-ai-search-devtools",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Developer automation for deploying the Geweb AI Search plugin to a remote WordPress site.",
+  "engines": {
+    "node": "24.x"
+  },
+  "packageManager": "npm@11",
+  "scripts": {
+    "wp:build-zip": "bash ./scripts/build-plugin-zip.sh",
+    "wp:deploy": "node ./scripts/deploy-plugin.js",
+    "vscode:package-extension": "cd ./vscode-extension/geweb-ai-search-secret-helper && npx @vscode/vsce package --out ../geweb-ai-search-secret-helper.vsix"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.54.2",
+    "dotenv": "^16.6.1"
+  }
+}
