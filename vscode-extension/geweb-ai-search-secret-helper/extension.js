@@ -76,7 +76,7 @@ async function deployPlugin(context) {
 
   if (!devtoolsRoot) {
     vscode.window.showErrorMessage(
-      'Could not find geweb-ai-search-devtools. Keep it as a sibling folder or open that folder directly in VS Code.'
+      'Deployment only works when VS Code is opened directly in the geweb-ai-search folder.'
     );
     return;
   }
