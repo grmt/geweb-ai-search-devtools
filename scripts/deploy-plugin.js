@@ -213,6 +213,14 @@ async function waitForCondition(fn, timeout, message) {
   throw new Error(message);
 }
 
+async function waitForNetworkIdleIfPossible(page, label, timeout = 5000) {
+  try {
+    await page.waitForLoadState('networkidle', { timeout });
+  } catch (error) {
+    await logStep(`${label} did not reach network idle within ${timeout}ms; continuing`);
+  }
+}
+
 async function submitLoginForm(page, username, password) {
   const filledUsername = await fillFirstVisible(
     page,
@@ -311,7 +319,7 @@ async function ensureUploadPage(page, uploadUrl) {
 
   await logStep('Upload form not visible yet; reopening plugin upload page');
   await page.goto(uploadUrl, { waitUntil: 'domcontentloaded' });
-  await page.waitForLoadState('networkidle');
+  await waitForNetworkIdleIfPossible(page, 'Upload page');
 
   if (page.url().includes('wp-login.php')) {
     throw new Error(`WordPress redirected back to login while opening the upload page: ${page.url()}`);
@@ -347,7 +355,7 @@ async function loginIfNeeded(page, homeUrl, username, password) {
   }
 
   await page.waitForURL((url) => !url.toString().includes('wp-login.php'), { timeout: 30000 });
-  await page.waitForLoadState('networkidle');
+  await waitForNetworkIdleIfPossible(page, 'WordPress admin after login');
   await waitForLoggedInSession(page);
   await logStep(`Logged in successfully; current URL: ${page.url()}`);
   await logWordPressCookies(page, 'Post-login');
@@ -375,6 +383,109 @@ async function maybeHoldBrowserOpen(page, error) {
   console.error(`[deploy] Final URL: ${page.url()}`);
   console.error('[deploy] Browser will stay open for 5 minutes for inspection. Press Ctrl+C in the terminal when you are done.');
   await page.waitForTimeout(300000);
+}
+
+async function readJsonResponse(response) {
+  const rawText = await response.text();
+  try {
+    return rawText ? JSON.parse(rawText) : null;
+  } catch (error) {
+    throw new Error(`Expected JSON response but got: ${rawText.slice(0, 300)}`);
+  }
+}
+
+async function postAdminAjax(page, data) {
+  const adminAjaxUrl = await page.evaluate(() => globalThis.gewebAisearchAdmin?.ajaxUrl || globalThis.ajaxurl || '');
+  if (!adminAjaxUrl) {
+    throw new Error('Could not resolve the WordPress admin-ajax URL from the admin page.');
+  }
+
+  const response = await page.context().request.post(adminAjaxUrl, {
+    form: data,
+  });
+
+  return {
+    status: response.status(),
+    body: await readJsonResponse(response),
+  };
+}
+
+async function getAdminLockingState(page) {
+  return page.evaluate(() => ({
+    nonce: String(globalThis.gewebAisearchAdmin?.adminActionNonce || '').trim(),
+    groupRevision: String(document.getElementById('geweb_ai_search_group_revision')?.value || '').trim(),
+  }));
+}
+
+async function runPostDeployVerification(context, adminUrl) {
+  const verificationStartedAt = Date.now();
+  await logStep('Running post-deploy verification...');
+
+  const promptsUrl = new URL('admin.php?page=geweb-ai-search&geweb_tab=prompts', adminUrl).toString();
+  const page = await context.newPage();
+
+  try {
+    await page.goto(promptsUrl, { waitUntil: 'domcontentloaded' });
+    await waitForNetworkIdleIfPossible(page, 'AI Search prompts admin page');
+
+    const initialState = await getAdminLockingState(page);
+    if (!initialState.nonce) {
+      throw new Error('Post-deploy verification could not find the admin action nonce.');
+    }
+    if (!initialState.groupRevision) {
+      throw new Error('Post-deploy verification could not find the group revision hidden field.');
+    }
+
+    await logStep(`Post-deploy verification loaded revision ${initialState.groupRevision}`);
+
+    const refreshResult = await postAdminAjax(page, {
+      action: 'geweb_refresh_referenced_documents',
+      nonce: initialState.nonce,
+    });
+    if (refreshResult.status !== 200 || !refreshResult.body?.success || !refreshResult.body?.data?.group_revision) {
+      throw new Error(`Referenced documents refresh verification failed with status ${refreshResult.status}.`);
+    }
+
+    const refreshedRevision = String(refreshResult.body.data.group_revision || '').trim();
+    await logStep(`Referenced documents refresh returned revision ${refreshedRevision}`);
+
+    const firstMutation = await postAdminAjax(page, {
+      action: 'geweb_clear_prompt_history',
+      nonce: initialState.nonce,
+      group_revision: initialState.groupRevision,
+    });
+    if (firstMutation.status !== 200 || !firstMutation.body?.success || !firstMutation.body?.data?.group_revision) {
+      throw new Error(`First optimistic-lock mutation failed with status ${firstMutation.status}.`);
+    }
+
+    const updatedRevision = String(firstMutation.body.data.group_revision || '').trim();
+    await logStep(`First optimistic-lock mutation succeeded; revision advanced to ${updatedRevision}`);
+
+    const staleMutation = await postAdminAjax(page, {
+      action: 'geweb_clear_prompt_history',
+      nonce: initialState.nonce,
+      group_revision: initialState.groupRevision,
+    });
+    if (staleMutation.status !== 409 || staleMutation.body?.success !== false || !staleMutation.body?.data?.current_revision) {
+      throw new Error(`Expected a 409 stale-revision conflict, got status ${staleMutation.status}.`);
+    }
+
+    const recoveredRevision = String(staleMutation.body.data.current_revision || '').trim();
+    await logStep(`Stale optimistic-lock mutation correctly returned 409; current revision is ${recoveredRevision}`);
+
+    const recoveryMutation = await postAdminAjax(page, {
+      action: 'geweb_clear_prompt_history',
+      nonce: initialState.nonce,
+      group_revision: recoveredRevision,
+    });
+    if (recoveryMutation.status !== 200 || !recoveryMutation.body?.success || !recoveryMutation.body?.data?.group_revision) {
+      throw new Error(`Recovery mutation after conflict failed with status ${recoveryMutation.status}.`);
+    }
+
+    await logStep(`Post-deploy verification passed in ${formatDuration(verificationStartedAt)}`);
+  } finally {
+    await page.close().catch(() => {});
+  }
 }
 
 async function run() {
@@ -438,7 +549,7 @@ async function run() {
 
     await timedStep(`Navigating to ${uploadUrl}`, async () => {
       await page.goto(uploadUrl, { waitUntil: 'domcontentloaded' });
-      await page.waitForLoadState('networkidle');
+      await waitForNetworkIdleIfPossible(page, 'Plugin upload page');
     });
 
     const fileInput = await ensureUploadPage(page, uploadUrl);
@@ -467,7 +578,7 @@ async function run() {
       }
 
       await logStep('Submitted plugin upload');
-      await page.waitForLoadState('networkidle');
+      await waitForNetworkIdleIfPossible(page, 'Plugin upload submit');
     });
 
     const replaceLink = page.locator('a').filter({ hasText: /replace current with uploaded|huidige vervangen door geuploade|vervang.*geuploade|replace/i }).first();
@@ -476,12 +587,12 @@ async function run() {
     if (await replaceLink.isVisible().catch(() => false)) {
       await timedStep('Replacing existing plugin with uploaded zip', async () => {
         await replaceLink.click();
-        await page.waitForLoadState('networkidle');
+        await waitForNetworkIdleIfPossible(page, 'Replace existing plugin');
       });
     } else if (await replaceButton.isVisible().catch(() => false)) {
       await timedStep('Replacing existing plugin with uploaded zip', async () => {
         await replaceButton.click();
-        await page.waitForLoadState('networkidle');
+        await waitForNetworkIdleIfPossible(page, 'Replace existing plugin');
       });
     }
 
@@ -489,7 +600,7 @@ async function run() {
     if (await activateLink.isVisible().catch(() => false)) {
       await timedStep('Activating plugin', async () => {
         await activateLink.click();
-        await page.waitForLoadState('networkidle');
+        await waitForNetworkIdleIfPossible(page, 'Activate plugin');
       });
     }
 
@@ -503,6 +614,10 @@ async function run() {
 
       const deactivateLink = pluginRow.locator('a').filter({ hasText: /deactivate|deactiveren/i }).first();
       await expectVisible(deactivateLink, 15000, 'Expected the Geweb AI Search plugin to be active.');
+    });
+
+    await timedStep('Post-deploy verification', async () => {
+      await runPostDeployVerification(context, adminUrl);
     });
 
     await logStep(`Deploy finished in ${formatDuration(deployStartedAt)}`);
