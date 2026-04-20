@@ -1,6 +1,8 @@
 const { spawn } = require('child_process');
 const path = require('path');
 const startupStartedAt = Date.now();
+const cliArgs = new Set(process.argv.slice(2));
+let activeTimedStepDepth = 0;
 
 function timestamp() {
   // Keep a fixed 24-hour timestamp format in deploy logs so timings stay easy to compare across environments.
@@ -12,12 +14,21 @@ function timestampFor(epochMs) {
   return new Date(epochMs).toLocaleTimeString('en-GB', { hour12: false });
 }
 
+function formatDeployLog(step, indentLevel = 0, atMs = Date.now()) {
+  const indent = indentLevel > 0 ? '  '.repeat(indentLevel) : '';
+  return `[${timestampFor(atMs)}] [deploy] ${indent}${step}`;
+}
+
 function logStartup(step) {
-  console.log(`\n[${timestamp()}] [deploy] ${step}`);
+  console.log(formatDeployLog(step, 0));
 }
 
 function isVerbose() {
   return process.env.WP_DEPLOY_VERBOSE === '1' || process.env.WP_DEPLOY_VERBOSE === 'true';
+}
+
+function isUiTestMode() {
+  return cliArgs.has('--ui-test') || process.env.WP_DEPLOY_MODE === 'ui-test';
 }
 
 logStartup('Script starting...');
@@ -71,7 +82,7 @@ function buildPluginZip() {
   const scriptPath = path.join(__dirname, 'build-plugin-zip.sh');
   const startedAt = Date.now();
 
-  console.log(`\n[${timestamp()}] [deploy] Building plugin zip...`);
+  console.log(formatDeployLog('Building plugin zip...', 0));
 
   return new Promise((resolve, reject) => {
     const child = spawn('bash', [scriptPath], {
@@ -92,7 +103,7 @@ function buildPluginZip() {
       }
       settled = true;
       const endedAt = Date.now();
-      console.log(`\n[${timestampFor(endedAt)}] [deploy] Building plugin zip failed after ${((endedAt - startedAt) / 1000).toFixed(1)}s`);
+      console.log(formatDeployLog(`Building plugin zip failed after ${((endedAt - startedAt) / 1000).toFixed(1)}s`, 0, endedAt));
       reject(error);
     });
 
@@ -129,7 +140,7 @@ function buildPluginZip() {
       }
 
       if (code !== 0) {
-        console.log(`\n[${timestampFor(endedAt)}] [deploy] Building plugin zip failed after ${zipDuration}`);
+        console.log(formatDeployLog(`Building plugin zip failed after ${zipDuration}`, 0, endedAt));
         reject(new Error(`Plugin zip build failed with exit code ${code}.`));
         return;
       }
@@ -145,7 +156,7 @@ function buildPluginZip() {
 }
 
 async function logStep(step) {
-  console.log(`\n[${timestamp()}] [deploy] ${step}`);
+  console.log(formatDeployLog(step, activeTimedStepDepth));
 }
 
 function formatDuration(startMs) {
@@ -156,10 +167,13 @@ async function timedStep(label, fn) {
   const startedAt = Date.now();
   await logStep(`${label}...`);
   try {
+    activeTimedStepDepth += 1;
     const result = await fn();
+    activeTimedStepDepth = Math.max(0, activeTimedStepDepth - 1);
     await logStep(`${label} completed in ${formatDuration(startedAt)}`);
     return result;
   } catch (error) {
+    activeTimedStepDepth = Math.max(0, activeTimedStepDepth - 1);
     await logStep(`${label} failed after ${formatDuration(startedAt)}`);
     throw error;
   }
@@ -193,6 +207,18 @@ async function expectVisible(locator, timeout, message) {
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeout) {
     if (await locator.isVisible().catch(() => false)) {
+      return;
+    }
+    await locator.page().waitForTimeout(250);
+  }
+
+  throw new Error(message);
+}
+
+async function expectHidden(locator, timeout, message) {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeout) {
+    if (!await locator.isVisible().catch(() => false)) {
       return;
     }
     await locator.page().waitForTimeout(250);
@@ -310,6 +336,14 @@ async function waitForLoggedInSession(page) {
   );
 }
 
+async function waitForLoggedOutSession(page) {
+  await waitForCondition(
+    async () => !(await hasLoggedInCookie(page)),
+    15000,
+    'Expected the WordPress logged-in cookie to disappear after logout.'
+  );
+}
+
 async function ensureUploadPage(page, uploadUrl) {
   const fileInput = page.locator('input[type="file"]').first();
 
@@ -418,7 +452,6 @@ async function getAdminLockingState(page) {
 }
 
 async function runPostDeployVerification(context, adminUrl) {
-  const verificationStartedAt = Date.now();
   await logStep('Running post-deploy verification...');
 
   const promptsUrl = new URL('admin.php?page=geweb-ai-search&geweb_tab=prompts', adminUrl).toString();
@@ -481,10 +514,364 @@ async function runPostDeployVerification(context, adminUrl) {
     if (recoveryMutation.status !== 200 || !recoveryMutation.body?.success || !recoveryMutation.body?.data?.group_revision) {
       throw new Error(`Recovery mutation after conflict failed with status ${recoveryMutation.status}.`);
     }
-
-    await logStep(`Post-deploy verification passed in ${formatDuration(verificationStartedAt)}`);
   } finally {
     await page.close().catch(() => {});
+  }
+}
+
+async function getFrontendAiPageUrl(page) {
+  return page.evaluate(() => {
+    const localizedUrl = String(globalThis.gewebAisearchAdmin?.frontendAiPageUrl || '').trim();
+    if (localizedUrl) {
+      return localizedUrl;
+    }
+
+    const currentPageLink = document.querySelector('a[href*="/ai-search/"], a[href*="geweb_ai_conversation="]');
+    return currentPageLink ? String(currentPageLink.href || '').trim() : '';
+  });
+}
+
+async function previewWorkspacePaneToggle(page, selectors, label, pauseMs) {
+  const button = page.locator(selectors.join(', ')).first();
+  await expectVisible(button, 15000, `Expected the ${label} button to become visible in the AI workspace.`);
+  await logStep(label);
+  await button.click();
+  await page.waitForTimeout(pauseMs);
+}
+
+async function openFrontendSitePage(page, url, label) {
+  await logStep(`Opening ${label}: ${url}`);
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await waitForNetworkIdleIfPossible(page, label);
+}
+
+async function logoutFromWordPress(page, adminUrl) {
+  const logoutUrl = new URL('wp-login.php?action=logout', adminUrl).toString();
+
+  await openFrontendSitePage(page, logoutUrl, 'WordPress logout page');
+
+  const clickedLogout = await clickFirstVisible(page, [
+    'a:has-text("log out")',
+    'a:has-text("Log Out")',
+    'a:has-text("uitloggen")',
+    'button:has-text("log out")',
+    'button:has-text("Log Out")',
+    'button:has-text("uitloggen")',
+  ]);
+
+  if (clickedLogout) {
+    await logStep('Confirmed WordPress logout');
+    await page.waitForLoadState('domcontentloaded');
+    await waitForNetworkIdleIfPossible(page, 'WordPress post-logout page');
+  } else {
+    await logStep('WordPress logout confirmation was not shown; continuing with the current page state');
+  }
+
+  await waitForLoggedOutSession(page);
+  await logWordPressCookies(page, 'Post-logout');
+}
+
+async function runCrossSiteSessionRegression(page, adminUrl, username, password) {
+  const rspPublicUrl = new URL('/', adminUrl).toString();
+  const crossSiteUrl = String(process.env.WP_SESSION_CROSS_SITE_URL || 'https://www.avpvh.nl/').trim();
+
+  await openFrontendSitePage(page, rspPublicUrl, 'RSP non-admin page');
+
+  if (page.url().includes('/wp-admin/') || page.url().includes('wp-login.php')) {
+    throw new Error(`Expected a non-admin RSP page before logout, but landed on ${page.url()}`);
+  }
+
+  await logoutFromWordPress(page, adminUrl);
+  await openFrontendSitePage(page, crossSiteUrl, 'cross-site page');
+
+  await logStep(`Returning to RSP admin after cross-site visit: ${adminUrl}`);
+  await page.goto(adminUrl, { waitUntil: 'domcontentloaded' });
+  await waitForNetworkIdleIfPossible(page, 'RSP admin after cross-site visit');
+  await loginIfNeeded(page, rspPublicUrl, username, password);
+  await waitForLoggedInSession(page);
+  await logWordPressCookies(page, 'Post-cross-site re-login');
+}
+
+function getPixel9aLikeViewport(isLandscape = false) {
+  const portrait = {
+    width: 412,
+    height: 925,
+  };
+
+  if (!isLandscape) {
+    return portrait;
+  }
+
+  return {
+    width: portrait.height,
+    height: portrait.width,
+  };
+}
+
+function getPixel9aLikeDevice(baseDevice = {}, isLandscape = false) {
+  const viewport = getPixel9aLikeViewport(isLandscape);
+  return {
+    ...baseDevice,
+    viewport,
+    screen: {
+      width: isLandscape ? 2424 : 1080,
+      height: isLandscape ? 1080 : 2424,
+    },
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 1080 / 412,
+  };
+}
+
+async function openWorkspacePreviewPage(page, adminUrl) {
+  const adminPageUrl = new URL('admin.php?page=geweb-ai-search', adminUrl).toString();
+
+  await page.goto(adminPageUrl, { waitUntil: 'domcontentloaded' });
+  await waitForNetworkIdleIfPossible(page, 'AI Search admin page');
+
+  const frontendAiPageUrl = await getFrontendAiPageUrl(page);
+  if (!frontendAiPageUrl) {
+    throw new Error('Could not find the dedicated AI Search page URL for the workspace preview.');
+  }
+
+  await page.goto(frontendAiPageUrl, { waitUntil: 'domcontentloaded' });
+  await waitForNetworkIdleIfPossible(page, 'AI workspace page');
+  await page.bringToFront().catch(() => {});
+
+  const workspace = page.locator('.geweb-ai-workspace').first();
+  await expectVisible(workspace, 20000, 'Expected the dedicated AI workspace to become visible for the pane preview.');
+  await logStep(`AI workspace preview loaded: ${page.url()}`);
+}
+
+async function runWorkspacePanePreview(context, adminUrl, options = {}) {
+  await logStep('Opening AI workspace pane preview...');
+
+  const pauseMs = Math.max(1200, Number.parseInt(process.env.WP_DEPLOY_WORKSPACE_DEMO_DELAY_MS || '2600', 10) || 2600);
+  const page = await context.newPage();
+
+  try {
+    await openWorkspacePreviewPage(page, adminUrl);
+
+    await page.waitForTimeout(pauseMs);
+
+    await previewWorkspacePaneToggle(
+      page,
+      [
+        '.geweb-ai-sidebar .geweb-ai-panel-collapse[data-panel-toggle="left"]:not(.geweb-ai-panel-reopen)',
+      ],
+      'Previewing left pane collapse',
+      pauseMs
+    );
+    await previewWorkspacePaneToggle(
+      page,
+      [
+        '.geweb-ai-sidebar .geweb-ai-panel-reopen--left[data-panel-toggle="left"]',
+      ],
+      'Previewing left pane expand',
+      pauseMs
+    );
+    await previewWorkspacePaneToggle(
+      page,
+      [
+        '.geweb-ai-sources-panel .geweb-ai-panel-collapse[data-panel-toggle="right"]:not(.geweb-ai-panel-reopen)',
+      ],
+      'Previewing right pane collapse',
+      pauseMs
+    );
+    await previewWorkspacePaneToggle(
+      page,
+      [
+        '.geweb-ai-sources-panel .geweb-ai-panel-reopen--right[data-panel-toggle="right"]',
+      ],
+      'Previewing right pane expand',
+      pauseMs
+    );
+    await page.waitForTimeout(pauseMs);
+  } finally {
+    await page.close().catch(() => {});
+  }
+}
+
+async function runNarrowDesktopWorkspacePreview(context, adminUrl) {
+  await logStep('Opening narrow desktop AI workspace preview...');
+
+  const pauseMs = Math.max(1400, Number.parseInt(process.env.WP_DEPLOY_WORKSPACE_DEMO_DELAY_MS || '2600', 10) || 2600);
+  const page = await context.newPage();
+
+  try {
+    const viewport = getPixel9aLikeViewport(false);
+    await page.setViewportSize(viewport);
+    await logStep(`Previewing desktop site at mobile-sized viewport ${viewport.width}x${viewport.height}`);
+    await openWorkspacePreviewPage(page, adminUrl);
+    await page.waitForTimeout(pauseMs * 2);
+  } finally {
+    await page.close().catch(() => {});
+  }
+}
+
+async function runMobileWorkspacePanePreview(browser, sourceContext, adminUrl) {
+  await logStep('Opening mobile AI workspace preview...');
+
+  const playwright = require('playwright');
+  const baseDevice = playwright.devices['Pixel 7'] || playwright.devices['Pixel 5'] || {};
+  const pauseMs = Math.max(1400, Number.parseInt(process.env.WP_DEPLOY_WORKSPACE_DEMO_DELAY_MS || '2600', 10) || 2600);
+  const mobilePauseMs = Math.max(pauseMs * 2, Number.parseInt(process.env.WP_DEPLOY_WORKSPACE_MOBILE_DEMO_DELAY_MS || '5200', 10) || 5200);
+  const storageState = await sourceContext.storageState();
+  const portraitContext = await browser.newContext({
+    ...getPixel9aLikeDevice(baseDevice, false),
+    storageState,
+  });
+  const landscapeContext = await browser.newContext({
+    ...getPixel9aLikeDevice(baseDevice, true),
+    storageState,
+  });
+
+  try {
+    const portraitPage = await portraitContext.newPage();
+    await logStep('Previewing Pixel 9a-like portrait mode');
+    await openWorkspacePreviewPage(portraitPage, adminUrl);
+    await previewWorkspacePaneToggle(
+      portraitPage,
+      [
+        '.geweb-ai-sidebar .geweb-ai-panel-collapse[data-panel-toggle="left"]:not(.geweb-ai-panel-reopen)',
+      ],
+      'Previewing mobile left pane collapse',
+      mobilePauseMs
+    );
+    await previewWorkspacePaneToggle(
+      portraitPage,
+      [
+        '.geweb-ai-sidebar .geweb-ai-panel-reopen--left[data-panel-toggle="left"]',
+      ],
+      'Previewing mobile left pane expand',
+      mobilePauseMs
+    );
+    await previewWorkspacePaneToggle(
+      portraitPage,
+      [
+        '.geweb-ai-sources-panel .geweb-ai-panel-collapse[data-panel-toggle="right"]:not(.geweb-ai-panel-reopen)',
+      ],
+      'Previewing mobile right pane collapse',
+      mobilePauseMs
+    );
+    await previewWorkspacePaneToggle(
+      portraitPage,
+      [
+        '.geweb-ai-sources-panel .geweb-ai-panel-reopen--right[data-panel-toggle="right"]',
+      ],
+      'Previewing mobile right pane expand',
+      mobilePauseMs
+    );
+    await portraitPage.waitForTimeout(mobilePauseMs);
+    await portraitPage.close().catch(() => {});
+
+    const landscapePage = await landscapeContext.newPage();
+    await logStep('Previewing Pixel 9a-like landscape mode');
+    await openWorkspacePreviewPage(landscapePage, adminUrl);
+    await previewWorkspacePaneToggle(
+      landscapePage,
+      [
+        '.geweb-ai-sidebar .geweb-ai-panel-collapse[data-panel-toggle="left"]:not(.geweb-ai-panel-reopen)',
+      ],
+      'Previewing mobile landscape left pane collapse',
+      mobilePauseMs
+    );
+    await previewWorkspacePaneToggle(
+      landscapePage,
+      [
+        '.geweb-ai-sidebar .geweb-ai-panel-reopen--left[data-panel-toggle="left"]',
+      ],
+      'Previewing mobile landscape left pane expand',
+      mobilePauseMs
+    );
+    await previewWorkspacePaneToggle(
+      landscapePage,
+      [
+        '.geweb-ai-sources-panel .geweb-ai-panel-collapse[data-panel-toggle="right"]:not(.geweb-ai-panel-reopen)',
+      ],
+      'Previewing mobile landscape right pane collapse',
+      mobilePauseMs
+    );
+    await previewWorkspacePaneToggle(
+      landscapePage,
+      [
+        '.geweb-ai-sources-panel .geweb-ai-panel-reopen--right[data-panel-toggle="right"]',
+      ],
+      'Previewing mobile landscape right pane expand',
+      mobilePauseMs
+    );
+    await landscapePage.waitForTimeout(mobilePauseMs);
+    await landscapePage.close().catch(() => {});
+  } finally {
+    await portraitContext.close().catch(() => {});
+    await landscapeContext.close().catch(() => {});
+  }
+}
+
+async function runTabletClassicSearchTogglePreview(browser, sourceContext, adminUrl) {
+  await logStep('Opening tablet classic search toggle preview...');
+
+  const playwright = require('playwright');
+  const tabletDevice = playwright.devices['iPad Pro 11'] || playwright.devices['iPad (gen 7)'] || {};
+  const pauseMs = Math.max(1400, Number.parseInt(process.env.WP_DEPLOY_WORKSPACE_DEMO_DELAY_MS || '2600', 10) || 2600);
+  const storageState = await sourceContext.storageState();
+  const context = await browser.newContext({
+    ...tabletDevice,
+    storageState,
+  });
+
+  try {
+    const page = await context.newPage();
+    await logStep('Previewing iPad-sized classic search toggle');
+    await openWorkspacePreviewPage(page, adminUrl);
+
+    const toolbarToggle = page.locator('#geweb-ai-toggle-search-panel').first();
+    const searchPanel = page.locator('.geweb-ai-search-results-panel').first();
+    const searchForm = searchPanel.locator('.geweb-ai-inline-search-form').first();
+    const searchInput = searchForm.locator('input[name="s"]').first();
+
+    await expectVisible(toolbarToggle, 15000, 'Expected the classic search toolbar toggle to become visible on the tablet workspace preview.');
+
+    const panelStartsHidden = await searchPanel.evaluate((element) => element.classList.contains('is-hidden'));
+    if (panelStartsHidden) {
+      await logStep('Verified tablet classic search panel starts hidden');
+
+      await logStep('Previewing tablet classic search panel reveal');
+      await toolbarToggle.click();
+      await expectVisible(searchPanel, 15000, 'Expected the classic search panel to become visible after clicking the toolbar magnifying-glass.');
+      await expectVisible(searchForm, 15000, 'Expected the inline classic search form to become visible after opening the search panel.');
+      await expectVisible(searchInput, 15000, 'Expected the inline classic search input to become visible after opening the search panel.');
+      await logStep('Verified tablet classic search panel is visible with inline search input');
+      await page.waitForTimeout(pauseMs);
+
+      await logStep('Previewing tablet classic search panel hide');
+      await toolbarToggle.click();
+      await expectHidden(searchPanel, 15000, 'Expected the classic search panel to hide again after clicking the toolbar magnifying-glass a second time.');
+      await logStep('Verified tablet classic search panel hides again');
+    } else {
+      await expectVisible(searchPanel, 15000, 'Expected the classic search panel to be visible on the tablet workspace preview.');
+      await expectVisible(searchForm, 15000, 'Expected the inline classic search form to be visible on the tablet workspace preview.');
+      await expectVisible(searchInput, 15000, 'Expected the inline classic search input to be visible on the tablet workspace preview.');
+      await logStep('Verified tablet classic search panel starts visible with inline search input');
+      await page.waitForTimeout(pauseMs);
+
+      await logStep('Previewing tablet classic search panel hide');
+      await toolbarToggle.click();
+      await expectHidden(searchPanel, 15000, 'Expected the classic search panel to hide after clicking the toolbar magnifying-glass.');
+      await logStep('Verified tablet classic search panel hides');
+      await page.waitForTimeout(pauseMs);
+
+      await logStep('Previewing tablet classic search panel reveal');
+      await toolbarToggle.click();
+      await expectVisible(searchPanel, 15000, 'Expected the classic search panel to become visible again after clicking the toolbar magnifying-glass a second time.');
+      await expectVisible(searchForm, 15000, 'Expected the inline classic search form to become visible again after reopening the search panel.');
+      await expectVisible(searchInput, 15000, 'Expected the inline classic search input to become visible again after reopening the search panel.');
+      await logStep('Verified tablet classic search panel shows again with inline search input');
+    }
+    await page.waitForTimeout(pauseMs);
+    await page.close().catch(() => {});
+  } finally {
+    await context.close().catch(() => {});
   }
 }
 
@@ -494,13 +881,17 @@ async function run() {
   const adminUrl = requireEnv('WP_ADMIN_URL');
   const username = requireEnv('WP_USERNAME');
   const password = requireEnv('WP_PASSWORD');
+  const uiTestMode = isUiTestMode();
   let zipPath = process.env.WP_PLUGIN_ZIP;
   let zipBuildTask = null;
   let zipBuildLoggedTask = null;
 
   await logStep(`Environment checks completed in ${formatDuration(startupStartedAt)}`);
+  await logStep(`Run mode: ${uiTestMode ? 'ui-test' : 'deploy'}`);
 
-  if (zipPath) {
+  if (uiTestMode) {
+    zipPath = '';
+  } else if (zipPath) {
     await logStep(`Using prebuilt plugin zip ${zipPath}`);
   } else {
     zipBuildTask = buildPluginZip();
@@ -520,7 +911,7 @@ async function run() {
 
   const browser = await timedStep('Launching Chromium', async () =>
     chromium.launch({
-      headless: process.env.PW_HEADLESS !== 'false',
+      headless: process.env.PW_HEADLESS === 'true',
       slowMo: Number(process.env.PW_SLOW_MO || 0),
     })
   );
@@ -547,78 +938,106 @@ async function run() {
       await waitForLoggedInSession(page);
     });
 
-    await timedStep(`Navigating to ${uploadUrl}`, async () => {
-      await page.goto(uploadUrl, { waitUntil: 'domcontentloaded' });
-      await waitForNetworkIdleIfPossible(page, 'Plugin upload page');
-    });
+    if (!uiTestMode) {
+      await timedStep(`Navigating to ${uploadUrl}`, async () => {
+        await page.goto(uploadUrl, { waitUntil: 'domcontentloaded' });
+        await waitForNetworkIdleIfPossible(page, 'Plugin upload page');
+      });
 
-    const fileInput = await ensureUploadPage(page, uploadUrl);
+      const fileInput = await ensureUploadPage(page, uploadUrl);
 
-    if (zipBuildTask) {
-      const zipBuildResult = await zipBuildLoggedTask;
-      zipPath = zipBuildResult.path;
-      await logStep(`Built plugin zip ${zipPath}`);
-    }
-
-    await timedStep(`Uploading ${zipPath}`, async () => {
-      await fileInput.setInputFiles(zipPath);
-
-      const clickedInstall = await clickFirstVisible(page, [
-        'button:has-text("Install Now")',
-        'button:has-text("Nu installeren")',
-        'button:has-text("Installeren")',
-        'input[type="submit"][value="Install Now"]',
-        'input[type="submit"][value="Nu installeren"]',
-        'input[type="submit"][value="Installeren"]',
-        '#install-plugin-submit',
-      ]);
-
-      if (!clickedInstall) {
-        throw new Error('Could not find the plugin install button on the upload page.');
+      if (zipBuildTask) {
+        const zipBuildResult = await zipBuildLoggedTask;
+        zipPath = zipBuildResult.path;
+        await logStep(`Built plugin zip ${zipPath}`);
       }
 
-      await logStep('Submitted plugin upload');
-      await waitForNetworkIdleIfPossible(page, 'Plugin upload submit');
-    });
+      await timedStep(`Uploading ${zipPath}`, async () => {
+        await fileInput.setInputFiles(zipPath);
 
-    const replaceLink = page.locator('a').filter({ hasText: /replace current with uploaded|huidige vervangen door geuploade|vervang.*geuploade|replace/i }).first();
-    const replaceButton = page.locator('button, input[type="submit"]').filter({ hasText: /replace current with uploaded|huidige vervangen door geuploade|vervang.*geuploade|replace/i }).first();
+        const clickedInstall = await clickFirstVisible(page, [
+          'button:has-text("Install Now")',
+          'button:has-text("Nu installeren")',
+          'button:has-text("Installeren")',
+          'input[type="submit"][value="Install Now"]',
+          'input[type="submit"][value="Nu installeren"]',
+          'input[type="submit"][value="Installeren"]',
+          '#install-plugin-submit',
+        ]);
 
-    if (await replaceLink.isVisible().catch(() => false)) {
-      await timedStep('Replacing existing plugin with uploaded zip', async () => {
-        await replaceLink.click();
-        await waitForNetworkIdleIfPossible(page, 'Replace existing plugin');
+        if (!clickedInstall) {
+          throw new Error('Could not find the plugin install button on the upload page.');
+        }
+
+        await logStep('Submitted plugin upload');
+        await waitForNetworkIdleIfPossible(page, 'Plugin upload submit');
       });
-    } else if (await replaceButton.isVisible().catch(() => false)) {
-      await timedStep('Replacing existing plugin with uploaded zip', async () => {
-        await replaceButton.click();
-        await waitForNetworkIdleIfPossible(page, 'Replace existing plugin');
+
+      const replaceLink = page.locator('a').filter({ hasText: /replace current with uploaded|huidige vervangen door geuploade|vervang.*geuploade|replace/i }).first();
+      const replaceButton = page.locator('button, input[type="submit"]').filter({ hasText: /replace current with uploaded|huidige vervangen door geuploade|vervang.*geuploade|replace/i }).first();
+
+      if (await replaceLink.isVisible().catch(() => false)) {
+        await timedStep('Replacing existing plugin with uploaded zip', async () => {
+          await replaceLink.click();
+          await waitForNetworkIdleIfPossible(page, 'Replace existing plugin');
+        });
+      } else if (await replaceButton.isVisible().catch(() => false)) {
+        await timedStep('Replacing existing plugin with uploaded zip', async () => {
+          await replaceButton.click();
+          await waitForNetworkIdleIfPossible(page, 'Replace existing plugin');
+        });
+      }
+
+      const activateLink = page.locator('a').filter({ hasText: /activate plugin|plugin activeren|activeren/i }).first();
+      if (await activateLink.isVisible().catch(() => false)) {
+        await timedStep('Activating plugin', async () => {
+          await activateLink.click();
+          await waitForNetworkIdleIfPossible(page, 'Activate plugin');
+        });
+      }
+
+      await timedStep('Verifying plugin is active', async () => {
+        await page.goto(new URL('plugins.php', adminUrl).toString(), {
+          waitUntil: 'domcontentloaded',
+        });
+
+        const pluginRow = page.locator('tr[data-slug="geweb-ai-search"]').first();
+        await expectVisible(pluginRow, 15000, 'Expected the geweb-ai-search plugin row to be visible.');
+
+        const deactivateLink = pluginRow.locator('a').filter({ hasText: /deactivate|deactiveren/i }).first();
+        await expectVisible(deactivateLink, 15000, 'Expected the geweb-ai-search plugin to be active.');
+      });
+
+      await timedStep('Post-deploy verification', async () => {
+        await runPostDeployVerification(context, adminUrl);
+      });
+    } else {
+      await logStep('Skipping upload and optimistic-lock verification in ui-test mode');
+    }
+
+    if (uiTestMode) {
+      await timedStep('Cross-site login/session regression scenario', async () => {
+        await runCrossSiteSessionRegression(page, adminUrl, username, password);
       });
     }
 
-    const activateLink = page.locator('a').filter({ hasText: /activate plugin|plugin activeren|activeren/i }).first();
-    if (await activateLink.isVisible().catch(() => false)) {
-      await timedStep('Activating plugin', async () => {
-        await activateLink.click();
-        await waitForNetworkIdleIfPossible(page, 'Activate plugin');
+    await timedStep('AI workspace pane preview', async () => {
+      await runWorkspacePanePreview(context, adminUrl);
+    });
+
+    await timedStep('Tablet classic search toggle preview', async () => {
+      await runTabletClassicSearchTogglePreview(browser, context, adminUrl);
+    });
+
+    if (uiTestMode) {
+      await timedStep('Narrow desktop AI workspace preview', async () => {
+        await runNarrowDesktopWorkspacePreview(context, adminUrl);
+      });
+
+      await timedStep('Mobile AI workspace pane preview', async () => {
+        await runMobileWorkspacePanePreview(browser, context, adminUrl);
       });
     }
-
-    await timedStep('Verifying plugin is active', async () => {
-      await page.goto(new URL('plugins.php', adminUrl).toString(), {
-        waitUntil: 'domcontentloaded',
-      });
-
-      const pluginRow = page.locator('tr').filter({ hasText: 'Geweb AI Search' }).first();
-      await expectVisible(pluginRow, 15000, 'Expected the Geweb AI Search plugin row to be visible.');
-
-      const deactivateLink = pluginRow.locator('a').filter({ hasText: /deactivate|deactiveren/i }).first();
-      await expectVisible(deactivateLink, 15000, 'Expected the Geweb AI Search plugin to be active.');
-    });
-
-    await timedStep('Post-deploy verification', async () => {
-      await runPostDeployVerification(context, adminUrl);
-    });
 
     await logStep(`Deploy finished in ${formatDuration(deployStartedAt)}`);
     await browser.close();

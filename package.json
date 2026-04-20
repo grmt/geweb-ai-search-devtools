@@ -10,6 +10,7 @@
   "scripts": {
     "wp:build-zip": "bash ./scripts/build-plugin-zip.sh",
     "wp:deploy": "node ./scripts/deploy-plugin.js",
+    "wp:test": "node ./scripts/deploy-plugin.js --ui-test",
     "vscode:package-extension": "cd ./vscode-extension/geweb-ai-search-secret-helper && npx @vscode/vsce package --out ../geweb-ai-search-secret-helper.vsix"
   },
   "devDependencies": {

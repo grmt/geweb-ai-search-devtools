@@ -49,3 +49,15 @@ Then run:
 ```bash
 npm run wp:deploy
 ```
+
+## UI test flow
+
+`npm run wp:test` reuses the same credentials, skips plugin upload, and exercises this browser flow:
+
+- log in to the `WP_ADMIN_URL` site
+- visit a non-admin page on that same site
+- log out
+- visit `https://www.avpvh.nl/` or `WP_SESSION_CROSS_SITE_URL` if you override it
+- log back in to the original site
+- preview the AI workspace in desktop mode and then in mobile mode with the pane sliding interactions
+- verify on an iPad-sized touch layout that the toolbar magnifying-glass hides and unhides the classic search panel, including the inline search box

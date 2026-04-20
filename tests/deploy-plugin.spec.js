@@ -328,7 +328,7 @@ test('upload and activate the current plugin build in WordPress admin', async ({
         waitUntil: 'domcontentloaded',
       });
 
-      const pluginRow = page.locator('tr').filter({ hasText: 'Geweb AI Search' }).first();
+      const pluginRow = page.locator('tr[data-slug="geweb-ai-search"]').first();
       await expect(pluginRow).toBeVisible();
 
       const deactivateLink = pluginRow.locator('a').filter({ hasText: /deactivate|deactiveren/i }).first();
