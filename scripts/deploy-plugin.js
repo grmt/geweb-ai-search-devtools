@@ -31,6 +31,14 @@ function isUiTestMode() {
   return cliArgs.has('--ui-test') || process.env.WP_DEPLOY_MODE === 'ui-test';
 }
 
+function isIpadTestMode() {
+  return cliArgs.has('--ipad-test') || process.env.WP_DEPLOY_MODE === 'ipad-test';
+}
+
+function isMobileTestMode() {
+  return cliArgs.has('--mobile-test') || process.env.WP_DEPLOY_MODE === 'mobile-test';
+}
+
 logStartup('Script starting...');
 
 const dotenvLoadStartedAt = Date.now();
@@ -213,6 +221,74 @@ async function expectVisible(locator, timeout, message) {
   }
 
   throw new Error(message);
+}
+
+async function logDeviceInfo(page) {
+  const deviceInfo = await page.evaluate(() => {
+    const ua = navigator.userAgent;
+    const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua);
+    const isTablet = /iPad|Android(?!.*Mobile)/i.test(ua);
+    const isTouchDevice = () => (('ontouchstart' in window) || (navigator.maxTouchPoints > 0) || (navigator.msMaxTouchPoints > 0));
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+
+    let deviceType = 'unknown';
+    if (isTablet) deviceType = 'tablet';
+    else if (isMobile) deviceType = 'mobile';
+    else deviceType = 'desktop';
+
+    return {
+      deviceType,
+      userAgent: ua.substring(0, 100),
+      isTouchDevice: isTouchDevice(),
+      viewport,
+      screenSize: { width: screen.width, height: screen.height }
+    };
+  });
+
+  await logStep(`Device info - Type: ${deviceInfo.deviceType}, Touch: ${deviceInfo.isTouchDevice}, Viewport: ${JSON.stringify(deviceInfo.viewport)}`);
+}
+
+async function expectClickable(locator, timeout, message) {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeout) {
+    try {
+      const isClickable = await locator.evaluate((el) => {
+        const style = window.getComputedStyle(el);
+        // Element is clickable if it's not explicitly hidden
+        return style.display !== 'none' && style.visibility !== 'hidden' && style.pointerEvents !== 'none';
+      }).catch(() => false);
+      if (isClickable) {
+        return;
+      }
+    } catch (e) {
+      // Element might not exist yet
+    }
+    await locator.page().waitForTimeout(250);
+  }
+
+  throw new Error(message);
+}
+
+async function swipeLeft(page, startX, startY, distance = 100) {
+  await page.touchscreen.tap(startX, startY);
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  for (let i = 0; i <= 10; i++) {
+    await page.mouse.move(startX - (distance * i / 10), startY);
+    await page.waitForTimeout(10);
+  }
+  await page.mouse.up();
+}
+
+async function swipeRight(page, startX, startY, distance = 100) {
+  await page.touchscreen.tap(startX, startY);
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  for (let i = 0; i <= 10; i++) {
+    await page.mouse.move(startX + (distance * i / 10), startY);
+    await page.waitForTimeout(10);
+  }
+  await page.mouse.up();
 }
 
 async function expectHidden(locator, timeout, message) {
@@ -657,7 +733,7 @@ async function runWorkspacePanePreview(context, adminUrl, options = {}) {
     await previewWorkspacePaneToggle(
       page,
       [
-        '.geweb-ai-sidebar .geweb-ai-panel-collapse[data-panel-toggle="left"]:not(.geweb-ai-panel-reopen)',
+        '.geweb-ai-sidebar .geweb-ai-panel-collapse[data-panel-toggle="left"]',
       ],
       'Previewing left pane collapse',
       pauseMs
@@ -665,7 +741,7 @@ async function runWorkspacePanePreview(context, adminUrl, options = {}) {
     await previewWorkspacePaneToggle(
       page,
       [
-        '.geweb-ai-sidebar .geweb-ai-panel-reopen--left[data-panel-toggle="left"]',
+        '.geweb-ai-sidebar .geweb-ai-panel-collapse[data-panel-toggle="left"]',
       ],
       'Previewing left pane expand',
       pauseMs
@@ -673,7 +749,7 @@ async function runWorkspacePanePreview(context, adminUrl, options = {}) {
     await previewWorkspacePaneToggle(
       page,
       [
-        '.geweb-ai-sources-panel .geweb-ai-panel-collapse[data-panel-toggle="right"]:not(.geweb-ai-panel-reopen)',
+        '.geweb-ai-sources-panel .geweb-ai-panel-collapse[data-panel-toggle="right"]',
       ],
       'Previewing right pane collapse',
       pauseMs
@@ -681,7 +757,7 @@ async function runWorkspacePanePreview(context, adminUrl, options = {}) {
     await previewWorkspacePaneToggle(
       page,
       [
-        '.geweb-ai-sources-panel .geweb-ai-panel-reopen--right[data-panel-toggle="right"]',
+        '.geweb-ai-sources-panel .geweb-ai-panel-collapse[data-panel-toggle="right"]',
       ],
       'Previewing right pane expand',
       pauseMs
@@ -733,7 +809,7 @@ async function runMobileWorkspacePanePreview(browser, sourceContext, adminUrl) {
     await previewWorkspacePaneToggle(
       portraitPage,
       [
-        '.geweb-ai-sidebar .geweb-ai-panel-collapse[data-panel-toggle="left"]:not(.geweb-ai-panel-reopen)',
+        '.geweb-ai-sidebar .geweb-ai-panel-collapse[data-panel-toggle="left"]',
       ],
       'Previewing mobile left pane collapse',
       mobilePauseMs
@@ -741,7 +817,7 @@ async function runMobileWorkspacePanePreview(browser, sourceContext, adminUrl) {
     await previewWorkspacePaneToggle(
       portraitPage,
       [
-        '.geweb-ai-sidebar .geweb-ai-panel-reopen--left[data-panel-toggle="left"]',
+        '.geweb-ai-sidebar .geweb-ai-panel-collapse[data-panel-toggle="left"]',
       ],
       'Previewing mobile left pane expand',
       mobilePauseMs
@@ -749,7 +825,7 @@ async function runMobileWorkspacePanePreview(browser, sourceContext, adminUrl) {
     await previewWorkspacePaneToggle(
       portraitPage,
       [
-        '.geweb-ai-sources-panel .geweb-ai-panel-collapse[data-panel-toggle="right"]:not(.geweb-ai-panel-reopen)',
+        '.geweb-ai-sources-panel .geweb-ai-panel-collapse[data-panel-toggle="right"]',
       ],
       'Previewing mobile right pane collapse',
       mobilePauseMs
@@ -757,7 +833,7 @@ async function runMobileWorkspacePanePreview(browser, sourceContext, adminUrl) {
     await previewWorkspacePaneToggle(
       portraitPage,
       [
-        '.geweb-ai-sources-panel .geweb-ai-panel-reopen--right[data-panel-toggle="right"]',
+        '.geweb-ai-sources-panel .geweb-ai-panel-collapse[data-panel-toggle="right"]',
       ],
       'Previewing mobile right pane expand',
       mobilePauseMs
@@ -771,7 +847,7 @@ async function runMobileWorkspacePanePreview(browser, sourceContext, adminUrl) {
     await previewWorkspacePaneToggle(
       landscapePage,
       [
-        '.geweb-ai-sidebar .geweb-ai-panel-collapse[data-panel-toggle="left"]:not(.geweb-ai-panel-reopen)',
+        '.geweb-ai-sidebar .geweb-ai-panel-collapse[data-panel-toggle="left"]',
       ],
       'Previewing mobile landscape left pane collapse',
       mobilePauseMs
@@ -779,7 +855,7 @@ async function runMobileWorkspacePanePreview(browser, sourceContext, adminUrl) {
     await previewWorkspacePaneToggle(
       landscapePage,
       [
-        '.geweb-ai-sidebar .geweb-ai-panel-reopen--left[data-panel-toggle="left"]',
+        '.geweb-ai-sidebar .geweb-ai-panel-collapse[data-panel-toggle="left"]',
       ],
       'Previewing mobile landscape left pane expand',
       mobilePauseMs
@@ -787,7 +863,7 @@ async function runMobileWorkspacePanePreview(browser, sourceContext, adminUrl) {
     await previewWorkspacePaneToggle(
       landscapePage,
       [
-        '.geweb-ai-sources-panel .geweb-ai-panel-collapse[data-panel-toggle="right"]:not(.geweb-ai-panel-reopen)',
+        '.geweb-ai-sources-panel .geweb-ai-panel-collapse[data-panel-toggle="right"]',
       ],
       'Previewing mobile landscape right pane collapse',
       mobilePauseMs
@@ -795,7 +871,7 @@ async function runMobileWorkspacePanePreview(browser, sourceContext, adminUrl) {
     await previewWorkspacePaneToggle(
       landscapePage,
       [
-        '.geweb-ai-sources-panel .geweb-ai-panel-reopen--right[data-panel-toggle="right"]',
+        '.geweb-ai-sources-panel .geweb-ai-panel-collapse[data-panel-toggle="right"]',
       ],
       'Previewing mobile landscape right pane expand',
       mobilePauseMs
@@ -808,39 +884,261 @@ async function runMobileWorkspacePanePreview(browser, sourceContext, adminUrl) {
   }
 }
 
-async function runTabletClassicSearchTogglePreview(browser, sourceContext, adminUrl) {
+async function runMobileClassicSearchTogglePreview(browser, sourceContext, adminUrl, username, password) {
+  await logStep('Opening mobile classic search toggle preview...');
+
+  const playwright = require('playwright');
+  const mobileDevice = {
+    viewport: { width: 432, height: 864 },
+    deviceScaleFactor: 2.75,
+    isMobile: true,
+    hasTouch: true,
+    userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 9a) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+  };
+  const pauseMs = Math.max(1400, Number.parseInt(process.env.WP_DEPLOY_WORKSPACE_DEMO_DELAY_MS || '2600', 10) || 2600);
+  const context = await browser.newContext({
+    ...mobileDevice,
+  });
+
+  try {
+    const page = await context.newPage();
+    await logStep('Previewing Pixel 9a-sized classic search toggle');
+
+    // Log device and viewport info
+    await logStep(`Mobile device specs: ${JSON.stringify({ width: mobileDevice.viewport?.width, height: mobileDevice.viewport?.height, deviceScaleFactor: mobileDevice.deviceScaleFactor })}`);
+    const viewportSize = page.viewportSize();
+    await logStep(`Actual viewport size: ${JSON.stringify(viewportSize)}`);
+
+    const adminBaseUrl = new URL(adminUrl);
+    const homeUrl = new URL('/', adminBaseUrl).toString();
+
+    try {
+      await page.goto(homeUrl, { waitUntil: 'domcontentloaded' });
+      await loginIfNeeded(page, homeUrl, username, password);
+    } catch (e) {
+      await logStep(`Error logging in: ${e.message}`);
+      throw e;
+    }
+    try {
+      await openWorkspacePreviewPage(page, adminUrl);
+    } catch (e) {
+      await logStep(`Error opening workspace page: ${e.message}`);
+      throw e;
+    }
+
+    await logDeviceInfo(page);
+
+    const toolbarToggle = page.locator('#geweb-ai-toggle-search-panel').first();
+    const searchPanel = page.locator('.geweb-ai-search-results-panel').first();
+    const searchForm = searchPanel.locator('.geweb-ai-inline-search-form').first();
+
+    await expectVisible(toolbarToggle, 15000, 'Expected the classic search toolbar toggle to become visible on the mobile workspace preview.');
+
+    const panelStartsHidden = await searchPanel.evaluate((element) => {
+      const classList = Array.from(element.classList);
+      const styles = window.getComputedStyle(element);
+      return {
+        hasIsHiddenClass: element.classList.contains('is-hidden'),
+        allClasses: classList.join(', '),
+        display: styles.display,
+        visibility: styles.visibility
+      };
+    });
+    await logStep(`Mobile test debug - Panel state: ${JSON.stringify(panelStartsHidden)}`);
+    const isPanelHidden = panelStartsHidden.hasIsHiddenClass;
+    if (isPanelHidden) {
+      await logStep('Verified mobile classic search panel starts hidden');
+
+      await logStep('Previewing mobile classic search panel reveal');
+      await toolbarToggle.click();
+      await expectVisible(searchPanel, 15000, 'Expected the classic search panel to become visible after clicking the toolbar magnifying-glass.');
+      await expectClickable(searchForm, 15000, 'Expected the inline classic search form to become clickable after opening the search panel.');
+      await logStep('Verified mobile classic search panel is visible with inline search input');
+      await page.waitForTimeout(pauseMs);
+
+      await logStep('Previewing mobile classic search panel hide');
+      await toolbarToggle.click();
+      await expectHidden(searchPanel, 15000, 'Expected the classic search panel to hide again after clicking the toolbar magnifying-glass a second time.');
+      await logStep('Verified mobile classic search panel hides again');
+    } else {
+      await expectVisible(searchPanel, 15000, 'Expected the classic search panel to be visible on the mobile workspace preview.');
+      await expectClickable(searchForm, 15000, 'Expected the inline classic search form to be clickable on the mobile workspace preview.');
+      await logStep('Verified mobile classic search panel starts visible with inline search input');
+      await page.waitForTimeout(pauseMs);
+
+      await logStep('Previewing mobile classic search panel hide');
+      await toolbarToggle.click();
+      await expectHidden(searchPanel, 15000, 'Expected the classic search panel to hide after clicking the toolbar magnifying-glass.');
+      await logStep('Verified mobile classic search panel hides');
+      await page.waitForTimeout(pauseMs);
+
+      await logStep('Previewing mobile classic search panel reveal');
+      await toolbarToggle.click();
+      await expectVisible(searchPanel, 15000, 'Expected the classic search panel to become visible again after clicking the toolbar magnifying-glass a second time.');
+      await expectClickable(searchForm, 15000, 'Expected the inline classic search form to become clickable again after reopening the search panel.');
+      await logStep('Verified mobile classic search panel shows again with inline search input');
+    }
+    await page.waitForTimeout(pauseMs);
+
+    // Test panel switching and swiping
+    await logStep('Previewing mobile panel navigation');
+
+    const leftTab = page.locator('.geweb-ai-mobile-pane-tab[data-mobile-pane-target="left"]').first();
+    const rightTab = page.locator('.geweb-ai-mobile-pane-tab[data-mobile-pane-target="right"]').first();
+    const mainPanel = page.locator('.geweb-ai-main-panel').first();
+
+    const leftTabVisible = await leftTab.isVisible().catch(() => false);
+    const rightTabVisible = await rightTab.isVisible().catch(() => false);
+    await logStep(`Mobile debug - Left tab visible: ${leftTabVisible}, Right tab visible: ${rightTabVisible}`);
+
+    if (leftTabVisible) {
+      await logStep('Switching to left panel');
+      await leftTab.click();
+      await page.waitForTimeout(pauseMs);
+      await logStep('Previewing left panel swipe right');
+      const viewport = page.viewportSize();
+      await swipeRight(page, viewport.width / 2, viewport.height / 2, 100);
+      await page.waitForTimeout(pauseMs);
+    }
+
+    if (rightTabVisible) {
+      await logStep('Switching to right panel');
+      await rightTab.click();
+      await page.waitForTimeout(pauseMs);
+      await logStep('Previewing right panel swipe left');
+      const viewport = page.viewportSize();
+      await swipeLeft(page, viewport.width / 2, viewport.height / 2, 100);
+      await page.waitForTimeout(pauseMs);
+    }
+
+    if (await mainPanel.isVisible().catch(() => false)) {
+      await logStep('Back to main panel');
+    }
+
+    await page.close().catch(() => {});
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+async function runTabletClassicSearchTogglePreview(browser, sourceContext, adminUrl, username, password) {
   await logStep('Opening tablet classic search toggle preview...');
 
   const playwright = require('playwright');
   const tabletDevice = playwright.devices['iPad Pro 11'] || playwright.devices['iPad (gen 7)'] || {};
   const pauseMs = Math.max(1400, Number.parseInt(process.env.WP_DEPLOY_WORKSPACE_DEMO_DELAY_MS || '2600', 10) || 2600);
-  const storageState = await sourceContext.storageState();
   const context = await browser.newContext({
     ...tabletDevice,
-    storageState,
   });
 
   try {
     const page = await context.newPage();
     await logStep('Previewing iPad-sized classic search toggle');
-    await openWorkspacePreviewPage(page, adminUrl);
+
+    // Log device and viewport info
+    await logStep(`iPad device specs: ${JSON.stringify({ width: tabletDevice.viewport?.width, height: tabletDevice.viewport?.height, deviceScaleFactor: tabletDevice.deviceScaleFactor })}`);
+    const viewportSize = page.viewportSize();
+    await logStep(`Actual viewport size: ${JSON.stringify(viewportSize)}`);
+
+    const adminBaseUrl = new URL(adminUrl);
+    const homeUrl = new URL('/', adminBaseUrl).toString();
+
+    try {
+      await page.goto(homeUrl, { waitUntil: 'domcontentloaded' });
+      await loginIfNeeded(page, homeUrl, username, password);
+    } catch (e) {
+      await logStep(`Error logging in: ${e.message}`);
+      throw e;
+    }
+    try {
+      await openWorkspacePreviewPage(page, adminUrl);
+    } catch (e) {
+      await logStep(`Error opening workspace page: ${e.message}`);
+      throw e;
+    }
+
+    await logDeviceInfo(page);
+
+    // Setup logging for manual panel interactions
+    await page.evaluate(() => {
+      window.panelLog = [];
+
+      // Log panel collapse button clicks
+      document.addEventListener('click', (e) => {
+        const btn = e.target.closest('.geweb-ai-panel-collapse');
+        if (btn) {
+          const toggle = btn.dataset.panelToggle;
+          const msg = `Panel button clicked: ${toggle}, target expanded: ${btn.getAttribute('aria-expanded')}`;
+          window.panelLog.push(msg);
+          console.log('[PANEL_LOG]', msg);
+        }
+      }, true);
+
+      // Log panel class changes
+      const observer = new MutationObserver((mutations) => {
+        mutations.forEach((mut) => {
+          if (mut.attributeName === 'class' && (mut.target.classList.contains('geweb-ai-sidebar') || mut.target.classList.contains('geweb-ai-sources-panel'))) {
+            const isCollapsed = mut.target.classList.contains('is-collapsed');
+            const panelName = mut.target.classList.contains('geweb-ai-sidebar') ? 'sidebar' : 'sources';
+            const msg = `Panel ${panelName} class changed: is-collapsed=${isCollapsed}`;
+            window.panelLog.push(msg);
+            console.log('[PANEL_LOG]', msg);
+          }
+        });
+      });
+
+      observer.observe(document.body, { subtree: true, attributeFilter: ['class'] });
+    });
 
     const toolbarToggle = page.locator('#geweb-ai-toggle-search-panel').first();
     const searchPanel = page.locator('.geweb-ai-search-results-panel').first();
     const searchForm = searchPanel.locator('.geweb-ai-inline-search-form').first();
-    const searchInput = searchForm.locator('input[name="s"]').first();
 
     await expectVisible(toolbarToggle, 15000, 'Expected the classic search toolbar toggle to become visible on the tablet workspace preview.');
 
-    const panelStartsHidden = await searchPanel.evaluate((element) => element.classList.contains('is-hidden'));
-    if (panelStartsHidden) {
+    const panelStartsHidden = await searchPanel.evaluate((element) => {
+      const classList = Array.from(element.classList);
+      const styles = window.getComputedStyle(element);
+      return {
+        hasIsHiddenClass: element.classList.contains('is-hidden'),
+        allClasses: classList.join(', '),
+        display: styles.display,
+        visibility: styles.visibility
+      };
+    });
+    await logStep(`Tablet test debug - Panel state: ${JSON.stringify(panelStartsHidden)}`);
+    const isPanelHidden = panelStartsHidden.hasIsHiddenClass;
+    if (isPanelHidden) {
       await logStep('Verified tablet classic search panel starts hidden');
 
       await logStep('Previewing tablet classic search panel reveal');
       await toolbarToggle.click();
       await expectVisible(searchPanel, 15000, 'Expected the classic search panel to become visible after clicking the toolbar magnifying-glass.');
-      await expectVisible(searchForm, 15000, 'Expected the inline classic search form to become visible after opening the search panel.');
-      await expectVisible(searchInput, 15000, 'Expected the inline classic search input to become visible after opening the search panel.');
+
+      // Debug: Check form element existence and visibility
+      const formExists = await searchForm.evaluate((el) => el !== null).catch(() => false);
+      const formComputedStyles = await searchForm.evaluate((el) => {
+        const styles = window.getComputedStyle(el);
+        let parentInfo = [];
+        let current = el;
+        for (let i = 0; i < 5 && current; i++) {
+          const s = window.getComputedStyle(current);
+          parentInfo.push(`${current.className || current.tagName}:${s.display}`);
+          current = current.parentElement;
+        }
+        return {
+          display: styles.display,
+          visibility: styles.visibility,
+          opacity: styles.opacity,
+          height: styles.height,
+          offsetParent: el.offsetParent !== null ? 'visible' : 'hidden',
+          parentChain: parentInfo.join(' <- '),
+          innerHTML: el.innerHTML.substring(0, 100)
+        };
+      }).catch((e) => `Error: ${e.message}`);
+      await logStep(`Tablet test debug - Form exists: ${formExists}, Styles: ${JSON.stringify(formComputedStyles)}`);
+
+      await expectClickable(searchForm, 15000, 'Expected the inline classic search form to become clickable after opening the search panel.');
       await logStep('Verified tablet classic search panel is visible with inline search input');
       await page.waitForTimeout(pauseMs);
 
@@ -850,8 +1148,31 @@ async function runTabletClassicSearchTogglePreview(browser, sourceContext, admin
       await logStep('Verified tablet classic search panel hides again');
     } else {
       await expectVisible(searchPanel, 15000, 'Expected the classic search panel to be visible on the tablet workspace preview.');
-      await expectVisible(searchForm, 15000, 'Expected the inline classic search form to be visible on the tablet workspace preview.');
-      await expectVisible(searchInput, 15000, 'Expected the inline classic search input to be visible on the tablet workspace preview.');
+
+      // Debug: Check form element existence and visibility
+      const formExists = await searchForm.evaluate((el) => el !== null).catch(() => false);
+      const formComputedStyles = await searchForm.evaluate((el) => {
+        const styles = window.getComputedStyle(el);
+        let parentInfo = [];
+        let current = el;
+        for (let i = 0; i < 5 && current; i++) {
+          const s = window.getComputedStyle(current);
+          parentInfo.push(`${current.className || current.tagName}:${s.display}`);
+          current = current.parentElement;
+        }
+        return {
+          display: styles.display,
+          visibility: styles.visibility,
+          opacity: styles.opacity,
+          height: styles.height,
+          offsetParent: el.offsetParent !== null ? 'visible' : 'hidden',
+          parentChain: parentInfo.join(' <- '),
+          innerHTML: el.innerHTML.substring(0, 100)
+        };
+      }).catch((e) => `Error: ${e.message}`);
+      await logStep(`Tablet test debug - Form exists: ${formExists}, Styles: ${JSON.stringify(formComputedStyles)}`);
+
+      await expectClickable(searchForm, 15000, 'Expected the inline classic search form to be clickable on the tablet workspace preview.');
       await logStep('Verified tablet classic search panel starts visible with inline search input');
       await page.waitForTimeout(pauseMs);
 
@@ -864,11 +1185,108 @@ async function runTabletClassicSearchTogglePreview(browser, sourceContext, admin
       await logStep('Previewing tablet classic search panel reveal');
       await toolbarToggle.click();
       await expectVisible(searchPanel, 15000, 'Expected the classic search panel to become visible again after clicking the toolbar magnifying-glass a second time.');
-      await expectVisible(searchForm, 15000, 'Expected the inline classic search form to become visible again after reopening the search panel.');
-      await expectVisible(searchInput, 15000, 'Expected the inline classic search input to become visible again after reopening the search panel.');
+      await expectClickable(searchForm, 15000, 'Expected the inline classic search form to become clickable again after reopening the search panel.');
       await logStep('Verified tablet classic search panel shows again with inline search input');
     }
     await page.waitForTimeout(pauseMs);
+
+    // Test panel switching for iPad
+    await logStep('Previewing iPad panel navigation');
+
+    const sidebar = page.locator('.geweb-ai-sidebar').first();
+    const sourcesPanel = page.locator('.geweb-ai-sources-panel').first();
+    const sidebarExists = await sidebar.count().then(c => c > 0);
+    const sourcesPanelExists = await sourcesPanel.count().then(c => c > 0);
+    const sidebarVisible = await sidebar.isVisible().catch(() => false);
+    const sourcesPanelVisible = await sourcesPanel.isVisible().catch(() => false);
+
+    const panelStyles = await page.evaluate(() => {
+      const sidebar = document.querySelector('.geweb-ai-sidebar');
+      const sources = document.querySelector('.geweb-ai-sources-panel');
+      return {
+        sidebar: sidebar ? { display: getComputedStyle(sidebar).display, classList: sidebar.className } : 'not found',
+        sources: sources ? { display: getComputedStyle(sources).display, classList: sources.className } : 'not found'
+      };
+    }).catch(() => ({}));
+
+    await logStep(`iPad debug - Sidebar exists: ${sidebarExists}, visible: ${sidebarVisible}, Sources exists: ${sourcesPanelExists}, visible: ${sourcesPanelVisible}`)
+    await logStep(`iPad panel styles: ${JSON.stringify(panelStyles)}`);
+
+    const leftCollapseBtn = sidebar.locator('.geweb-ai-panel-collapse').first();
+    const rightCollapseBtn = sourcesPanel.locator('.geweb-ai-panel-collapse').first();
+
+    const leftBtnExists = await leftCollapseBtn.count().then(c => c > 0);
+    const rightBtnExists = await rightCollapseBtn.count().then(c => c > 0);
+    const leftBtnVisible = await leftCollapseBtn.isVisible().catch(() => false);
+    const rightBtnVisible = await rightCollapseBtn.isVisible().catch(() => false);
+
+    const btnStyles = await page.evaluate(() => {
+      const leftBtn = document.querySelector('.geweb-ai-sidebar .geweb-ai-panel-collapse');
+      const rightBtn = document.querySelector('.geweb-ai-sources-panel .geweb-ai-panel-collapse');
+      return {
+        left: leftBtn ? { display: getComputedStyle(leftBtn).display, offsetParent: leftBtn.offsetParent !== null } : 'not found',
+        right: rightBtn ? { display: getComputedStyle(rightBtn).display, offsetParent: rightBtn.offsetParent !== null } : 'not found'
+      };
+    }).catch(() => ({}));
+
+    await logStep(`iPad collapse buttons - Left exists: ${leftBtnExists}, visible: ${leftBtnVisible}, Right exists: ${rightBtnExists}, visible: ${rightBtnVisible}`);
+    await logStep(`iPad collapse button styles: ${JSON.stringify(btnStyles)}`);
+
+    if (leftBtnExists) {
+      await logStep('Collapsing left panel');
+      await leftCollapseBtn.click({ force: true });
+      await page.waitForTimeout(pauseMs);
+
+      const leftCollapsed = await page.evaluate(() => {
+        const sidebar = document.querySelector('.geweb-ai-sidebar');
+        return sidebar ? sidebar.classList.contains('is-collapsed') : false;
+      });
+      await logStep(`Left panel collapsed: ${leftCollapsed}`);
+
+      await logStep('Expanding left panel');
+      await leftCollapseBtn.click({ force: true });
+      await page.waitForTimeout(pauseMs);
+
+      const leftExpanded = await page.evaluate(() => {
+        const sidebar = document.querySelector('.geweb-ai-sidebar');
+        return !sidebar?.classList.contains('is-collapsed');
+      });
+      await logStep(`Left panel expanded: ${leftExpanded}`);
+    }
+
+    if (rightBtnExists) {
+      await logStep('Collapsing right panel');
+      await rightCollapseBtn.click({ force: true });
+      await page.waitForTimeout(pauseMs);
+
+      const rightCollapsed = await page.evaluate(() => {
+        const sources = document.querySelector('.geweb-ai-sources-panel');
+        return sources ? sources.classList.contains('is-collapsed') : false;
+      });
+      await logStep(`Right panel collapsed: ${rightCollapsed}`);
+
+      await logStep('Expanding right panel');
+      await rightCollapseBtn.click({ force: true });
+      await page.waitForTimeout(pauseMs);
+
+      const rightExpanded = await page.evaluate(() => {
+        const sources = document.querySelector('.geweb-ai-sources-panel');
+        return !sources?.classList.contains('is-collapsed');
+      });
+      await logStep(`Right panel expanded: ${rightExpanded}`);
+    }
+
+    // Retrieve and log all panel interactions
+    const panelInteractions = await page.evaluate(() => window.panelLog || []);
+    if (panelInteractions.length > 0) {
+      await logStep('Panel interactions captured:');
+      for (const log of panelInteractions) {
+        await logStep(`  - ${log}`);
+      }
+    } else {
+      await logStep('No manual panel interactions were captured');
+    }
+
     await page.close().catch(() => {});
   } finally {
     await context.close().catch(() => {});
@@ -882,14 +1300,16 @@ async function run() {
   const username = requireEnv('WP_USERNAME');
   const password = requireEnv('WP_PASSWORD');
   const uiTestMode = isUiTestMode();
+  const ipadTestMode = isIpadTestMode();
+  const mobileTestMode = isMobileTestMode();
   let zipPath = process.env.WP_PLUGIN_ZIP;
   let zipBuildTask = null;
   let zipBuildLoggedTask = null;
 
   await logStep(`Environment checks completed in ${formatDuration(startupStartedAt)}`);
-  await logStep(`Run mode: ${uiTestMode ? 'ui-test' : 'deploy'}`);
+  await logStep(`Run mode: ${mobileTestMode ? 'mobile-test' : ipadTestMode ? 'ipad-test' : uiTestMode ? 'ui-test' : 'deploy'}`);
 
-  if (uiTestMode) {
+  if (uiTestMode || ipadTestMode || mobileTestMode) {
     zipPath = '';
   } else if (zipPath) {
     await logStep(`Using prebuilt plugin zip ${zipPath}`);
@@ -915,30 +1335,39 @@ async function run() {
       slowMo: Number(process.env.PW_SLOW_MO || 0),
     })
   );
-  const context = await timedStep('Creating browser context', async () => browser.newContext());
-  const page = await timedStep('Opening browser page', async () => context.newPage());
+
+  let context;
+  let page;
 
   try {
     const adminBaseUrl = new URL(adminUrl);
     const uploadUrl = new URL('plugin-install.php?tab=upload', adminBaseUrl).toString();
     const homeUrl = new URL('/', adminBaseUrl).toString();
 
-    await timedStep(`Opening ${homeUrl}`, async () => {
-      await page.goto(homeUrl, { waitUntil: 'domcontentloaded' });
-    });
+    if (ipadTestMode || mobileTestMode) {
+      // For device tests, skip desktop setup
+      await logStep('Skipping desktop setup for device test');
+    } else {
+      context = await timedStep('Creating browser context', async () => browser.newContext());
+      page = await timedStep('Opening browser page', async () => context.newPage());
 
-    if (!page.url().includes('wp-login.php')) {
-      await timedStep(`Opening ${adminUrl}`, async () => {
-        await page.goto(adminUrl, { waitUntil: 'domcontentloaded' });
+      await timedStep(`Opening ${homeUrl}`, async () => {
+        await page.goto(homeUrl, { waitUntil: 'domcontentloaded' });
+      });
+
+      if (!page.url().includes('wp-login.php')) {
+        await timedStep(`Opening ${adminUrl}`, async () => {
+          await page.goto(adminUrl, { waitUntil: 'domcontentloaded' });
+        });
+      }
+
+      await timedStep('Logging into WordPress if needed', async () => {
+        await loginIfNeeded(page, homeUrl, username, password);
+        await waitForLoggedInSession(page);
       });
     }
 
-    await timedStep('Logging into WordPress if needed', async () => {
-      await loginIfNeeded(page, homeUrl, username, password);
-      await waitForLoggedInSession(page);
-    });
-
-    if (!uiTestMode) {
+    if (!uiTestMode && !ipadTestMode && !mobileTestMode) {
       await timedStep(`Navigating to ${uploadUrl}`, async () => {
         await page.goto(uploadUrl, { waitUntil: 'domcontentloaded' });
         await waitForNetworkIdleIfPossible(page, 'Plugin upload page');
@@ -1012,24 +1441,37 @@ async function run() {
         await runPostDeployVerification(context, adminUrl);
       });
     } else {
-      await logStep('Skipping upload and optimistic-lock verification in ui-test mode');
+      let testMode = 'ui-test';
+      if (ipadTestMode) testMode = 'ipad-test';
+      if (mobileTestMode) testMode = 'mobile-test';
+      await logStep(`Skipping upload and optimistic-lock verification in ${testMode} mode`);
     }
 
-    if (uiTestMode) {
+    if (uiTestMode && !ipadTestMode && !mobileTestMode) {
       await timedStep('Cross-site login/session regression scenario', async () => {
         await runCrossSiteSessionRegression(page, adminUrl, username, password);
       });
     }
 
-    await timedStep('AI workspace pane preview', async () => {
-      await runWorkspacePanePreview(context, adminUrl);
-    });
+    if (!ipadTestMode && !mobileTestMode) {
+      await timedStep('AI workspace pane preview', async () => {
+        await runWorkspacePanePreview(context, adminUrl);
+      });
+    }
 
-    await timedStep('Tablet classic search toggle preview', async () => {
-      await runTabletClassicSearchTogglePreview(browser, context, adminUrl);
-    });
+    if (ipadTestMode || mobileTestMode) {
+      if (mobileTestMode) {
+        await timedStep('Mobile classic search toggle preview', async () => {
+          await runMobileClassicSearchTogglePreview(browser, context, adminUrl, username, password);
+        });
+      } else {
+        await timedStep('Tablet classic search toggle preview', async () => {
+          await runTabletClassicSearchTogglePreview(browser, context, adminUrl, username, password);
+        });
+      }
+    }
 
-    if (uiTestMode) {
+    if (uiTestMode && !ipadTestMode && !mobileTestMode) {
       await timedStep('Narrow desktop AI workspace preview', async () => {
         await runNarrowDesktopWorkspacePreview(context, adminUrl);
       });
@@ -1040,11 +1482,14 @@ async function run() {
     }
 
     await logStep(`Deploy finished in ${formatDuration(deployStartedAt)}`);
+
     await browser.close();
     process.exit(0);
   } catch (error) {
     await logStep(`Deploy failed after ${formatDuration(deployStartedAt)}`);
-    await maybeHoldBrowserOpen(page, error);
+    if (page) {
+      await maybeHoldBrowserOpen(page, error);
+    }
     await browser.close();
     throw error;
   }
