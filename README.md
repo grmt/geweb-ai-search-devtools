@@ -15,6 +15,14 @@ npm install
 node node_modules/playwright/cli.js install chromium
 ```
 
+If `npx playwright install chromium` fails on this machine, use `npm run wp:install-browser` instead. It calls Playwright with `node` directly and avoids the broken executable shim on this mount.
+
+If Playwright downloads the browser but hangs while unpacking it, use the manual curl/unzip fallback:
+
+```bash
+npm run wp:install-browser:manual
+```
+
 ## Deploy
 
 Use either:
@@ -48,6 +56,13 @@ Then run:
 
 ```bash
 npm run wp:deploy
+```
+
+Or use the command-line wrapper, which prompts for the password without echoing it and
+keeps it scoped to the deploy process:
+
+```bash
+npm run wp:deploy:cli
 ```
 
 ## UI test flow

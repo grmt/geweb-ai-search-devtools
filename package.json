@@ -9,10 +9,13 @@
   "packageManager": "npm@11",
   "scripts": {
     "wp:build-zip": "bash ./scripts/build-plugin-zip.sh",
+    "wp:deploy:cli": "bash ./scripts/deploy-plugin-cli.sh",
     "wp:deploy": "node ./scripts/deploy-plugin.js",
     "wp:test": "node ./scripts/deploy-plugin.js --ui-test",
     "wp:ipad-test": "node ./scripts/deploy-plugin.js --ipad-test",
     "wp:mobile-test": "node ./scripts/deploy-plugin.js --mobile-test",
+    "wp:install-browser": "node ./node_modules/playwright/cli.js install chromium",
+    "wp:install-browser:manual": "bash ./scripts/install-playwright-browsers-manual.sh",
     "vscode:package-extension": "cd ./vscode-extension/geweb-ai-search-secret-helper && npx @vscode/vsce package --out ../geweb-ai-search-secret-helper.vsix"
   },
   "devDependencies": {

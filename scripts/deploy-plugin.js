@@ -1436,10 +1436,6 @@ async function run() {
         const deactivateLink = pluginRow.locator('a').filter({ hasText: /deactivate|deactiveren/i }).first();
         await expectVisible(deactivateLink, 15000, 'Expected the geweb-ai-search plugin to be active.');
       });
-
-      await timedStep('Post-deploy verification', async () => {
-        await runPostDeployVerification(context, adminUrl);
-      });
     } else {
       let testMode = 'ui-test';
       if (ipadTestMode) testMode = 'ipad-test';
@@ -1456,6 +1452,12 @@ async function run() {
     if (!ipadTestMode && !mobileTestMode) {
       await timedStep('AI workspace pane preview', async () => {
         await runWorkspacePanePreview(context, adminUrl);
+      });
+    }
+
+    if (!uiTestMode && !ipadTestMode && !mobileTestMode) {
+      await timedStep('Post-deploy verification', async () => {
+        await runPostDeployVerification(context, adminUrl);
       });
     }
 
