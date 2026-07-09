@@ -53,6 +53,7 @@ deploy_one() {
   rsync -a --delete "${rsync_excludes[@]}" "$plugin_repo/" "$remote_host:$remote_stage_dir/"
   log_step "Copying $label into $remote_container"
   ssh "$remote_host" "docker cp '$remote_stage_dir/.' '$remote_container:$remote_dir/'"
+  ssh "$remote_host" "docker exec -u 2000:2000 '$remote_container' sh -lc 'find \"$remote_dir\" -path \"*/.*\" -prune -o -type d -exec chmod 755 {} + && find \"$remote_dir\" -path \"*/.*\" -prune -o -type f -exec chmod 644 {} +'"
   ssh "$remote_host" "rm -rf '$remote_stage_dir'"
   log_step "Synced $label"
 }
