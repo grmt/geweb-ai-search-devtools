@@ -2,7 +2,7 @@
 set -euo pipefail
 
 plugin_slug="geweb-ai-search"
-repo_dir="${WP_PLUGIN_REPO:-/mnt/c/03-src/AI/geweb-ai-search}"
+repo_dir="${WP_PLUGIN_REPO:-/mnt/d/03-src/AI/geweb-ai-search}"
 plugin_file="$repo_dir/geweb-ai-search.php"
 started_at_ms="$(date +%s%3N)"
 
@@ -33,7 +33,7 @@ if [[ -z "$version" ]]; then
 fi
 
 zip_name="${plugin_slug}-${version}.zip"
-output_dir="${PLUGIN_ZIP_OUTPUT_DIR:-/mnt/c/03-src/AI}"
+output_dir="${PLUGIN_ZIP_OUTPUT_DIR:-/mnt/d/03-src/AI}"
 output_path="$output_dir/$zip_name"
 staging_dir="$(mktemp -d)"
 trap 'rm -rf "$staging_dir"' EXIT

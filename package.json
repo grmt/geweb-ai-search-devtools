@@ -9,8 +9,9 @@
   "packageManager": "npm@11",
   "scripts": {
     "wp:build-zip": "bash ./scripts/build-plugin-zip.sh",
-    "wp:deploy:cli": "bash ./scripts/deploy-plugin-cli.sh",
-    "wp:deploy": "node ./scripts/deploy-plugin.js",
+    "wp:deploy": "bash ./scripts/deploy-plugin-containers.sh",
+    "wp:deploy:browser": "node ./scripts/deploy-plugin.js",
+    "wp:deploy:cli": "bash ./scripts/deploy-plugin-containers.sh",
     "wp:test": "node ./scripts/deploy-plugin.js --ui-test",
     "wp:ipad-test": "node ./scripts/deploy-plugin.js --ipad-test",
     "wp:mobile-test": "node ./scripts/deploy-plugin.js --mobile-test",

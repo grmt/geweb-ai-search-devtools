@@ -43,7 +43,7 @@ function resolveDevtoolsRoot(workspaceRoot) {
 async function promptForPassword() {
   return vscode.window.showInputBox({
     title: 'Geweb AI Search',
-    prompt: 'Enter the WordPress admin password used for plugin deployment.',
+    prompt: 'Enter the WordPress admin password used for browser-based testing.',
     password: true,
     ignoreFocusOut: true,
   });
@@ -81,27 +81,6 @@ async function deployPlugin(context) {
     return;
   }
 
-  let password = await context.secrets.get(SECRET_KEY);
-
-  if (!password) {
-    const choice = await vscode.window.showWarningMessage(
-      'No WordPress password is stored yet.',
-      'Set Password'
-    );
-
-    if (choice !== 'Set Password') {
-      return;
-    }
-
-    password = await promptForPassword();
-
-    if (!password) {
-      return;
-    }
-
-    await context.secrets.store(SECRET_KEY, password);
-  }
-
   const existingTerminal = vscode.window.terminals.find(
     (terminal) => terminal.name === TERMINAL_NAME
   );
@@ -114,7 +93,6 @@ async function deployPlugin(context) {
     name: TERMINAL_NAME,
     cwd: devtoolsRoot,
     env: {
-      WP_PASSWORD: password,
       WP_PLUGIN_REPO: workspaceRoot,
     },
   });
